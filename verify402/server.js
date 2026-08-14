@@ -19,10 +19,19 @@ const express = require("express");
 const { paymentMiddleware, x402ResourceServer } = require("@x402/express");
 const { ExactEvmScheme } = require("@x402/evm/exact/server");
 const { HTTPFacilitatorClient } = require("@x402/core/server");
+const {
+  declareDiscoveryExtension,
+  bazaarResourceServerExtension,
+} = require("@x402/extensions/bazaar");
 const { runJob } = require("./sandbox-runner");
 
 const PAY_TO = process.env.PAY_TO || "0x0000000000000000000000000000000000000000";
-const NETWORK = process.env.NETWORK || "eip155:84532"; // Base Sepolia
+// Mehrere Netze parallel möglich: NETWORKS="eip155:8453,eip155:84532" (Base + Base Sepolia)
+const NETWORKS = (process.env.NETWORKS || process.env.NETWORK || "eip155:84532")
+  .split(",")
+  .map((n) => n.trim())
+  .filter(Boolean);
+const NETWORK = NETWORKS[0];
 const PORT = Number(process.env.PORT || 4021);
 const PRICE = process.env.PRICE_USD || "$0.03";
 
@@ -58,7 +67,7 @@ app.get("/", (_req, res) => {
     service: "verify402",
     description:
       "Sandbox-Verify für AI-Agenten: Code + Tests einsenden, isolierte Ausführung, strukturiertes Urteil. Bezahlung per x402.",
-    endpoint: { method: "POST", path: "/verify", price: PRICE, network: NETWORK },
+    endpoint: { method: "POST", path: "/verify", price: PRICE, networks: NETWORKS },
     request: { language: "python | node", code: "string", tests: "string" },
     response: { verdict: "pass | fail | error", reason: "string", stdout: "string", stderr: "string", durationMs: "number" },
   });
@@ -71,17 +80,50 @@ const facilitatorClient = new HTTPFacilitatorClient({
   url: FACILITATOR_URL,
   createAuthHeaders: cdpAuth(),
 });
-const resourceServer = new x402ResourceServer(facilitatorClient).register(
-  NETWORK,
-  new ExactEvmScheme(),
-);
+const resourceServer = new x402ResourceServer(facilitatorClient);
+for (const net of NETWORKS) resourceServer.register(net, new ExactEvmScheme());
+resourceServer.registerExtension(bazaarResourceServerExtension);
 
 app.use(
   paymentMiddleware(
     {
       "POST /verify": {
-        accepts: { scheme: "exact", price: PRICE, network: NETWORK, payTo: PAY_TO },
-        description: "Eine Sandbox-Verifikation: Code + Tests ausführen, Urteil erhalten.",
+        accepts: NETWORKS.map((net) => ({
+          scheme: "exact",
+          price: PRICE,
+          network: net,
+          payTo: PAY_TO,
+        })),
+        description:
+          "Sandbox verification for AI agents: submit code + tests, get an executed pass/fail verdict with evidence.",
+        extensions: declareDiscoveryExtension({
+          method: "POST",
+          bodyType: "json",
+          input: {
+            language: "python",
+            code: "def add(a, b):\n    return a + b\n",
+            tests:
+              "import sys, os\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\nfrom code import add\nassert add(2, 3) == 5\nprint('OK')\n",
+          },
+          inputSchema: {
+            properties: {
+              language: { type: "string", enum: ["python", "node"], description: "Runtime for code + tests" },
+              code: { type: "string", description: "The module under test (saved as code.py / code.js)" },
+              tests: { type: "string", description: "Assertions importing the module; must exit non-zero on failure" },
+            },
+            required: ["language", "code", "tests"],
+          },
+          output: {
+            example: {
+              verdict: "pass",
+              reason: "Alle Tests bestanden.",
+              durationMs: 250,
+              exitCode: 0,
+              stdout: "OK\n",
+              stderr: "",
+            },
+          },
+        }),
       },
     },
     resourceServer,
