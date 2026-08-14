@@ -1,0 +1,104 @@
+/**
+ * server.js — Verify402: Sandbox-Verify als x402-bezahlter Endpoint.
+ *
+ * POST /verify  → $0.03 pro Prüfung (x402, USDC)
+ * GET  /        → kostenlose Service-Info (Discovery)
+ *
+ * Env:
+ *   PAY_TO              Empfänger-Wallet (0x…)
+ *   FACILITATOR_URL     x402-Facilitator (Default: https://x402.org/facilitator;
+ *                       mit CDP-Keys: Coinbase-CDP-Facilitator)
+ *   NETWORK             CAIP-2-Netz (Default: eip155:84532 = Base Sepolia;
+ *                       Mainnet: eip155:8453 = Base)
+ *   CDP_API_KEY_ID      Coinbase-CDP-API-Key-ID (nur Mainnet nötig)
+ *   CDP_API_KEY_SECRET  Coinbase-CDP-API-Key-Secret (nur Mainnet nötig)
+ *   PRICE_USD           Preis pro Prüfung (Default: $0.03)
+ *   PORT                Default 4021
+ */
+const express = require("express");
+const { paymentMiddleware, x402ResourceServer } = require("@x402/express");
+const { ExactEvmScheme } = require("@x402/evm/exact/server");
+const { HTTPFacilitatorClient } = require("@x402/core/server");
+const { runJob } = require("./sandbox-runner");
+
+const PAY_TO = process.env.PAY_TO || "0x0000000000000000000000000000000000000000";
+const NETWORK = process.env.NETWORK || "eip155:84532"; // Base Sepolia
+const PORT = Number(process.env.PORT || 4021);
+const PRICE = process.env.PRICE_USD || "$0.03";
+
+// Facilitator: mit CDP-Keys → Coinbase (Mainnet-tauglich), sonst x402.org (Testnetz)
+const CDP_KEY_ID = process.env.CDP_API_KEY_ID;
+const CDP_KEY_SECRET = process.env.CDP_API_KEY_SECRET;
+const CDP_FACILITATOR = "https://api.cdp.coinbase.com/platform/v2/x402";
+const FACILITATOR_URL =
+  process.env.FACILITATOR_URL || (CDP_KEY_ID ? CDP_FACILITATOR : "https://x402.org/facilitator");
+
+/** Auth-Header für den CDP-Facilitator (JWT pro Request). */
+function cdpAuth() {
+  if (!CDP_KEY_ID || !CDP_KEY_SECRET) return undefined;
+  const { getAuthHeaders } = require("@coinbase/cdp-sdk/auth");
+  const { host, pathname } = new URL(FACILITATOR_URL);
+  return async (endpoint) => ({
+    headers: await getAuthHeaders({
+      apiKeyId: CDP_KEY_ID,
+      apiKeySecret: CDP_KEY_SECRET,
+      requestMethod: endpoint === "supported" ? "GET" : "POST",
+      requestHost: host,
+      requestPath: `${pathname}/${endpoint}`,
+    }),
+  });
+}
+
+const app = express();
+app.use(express.json({ limit: "1mb" }));
+
+// ── Kostenlose Info-Route (Discovery / Gesundheitscheck) ─────────────────────
+app.get("/", (_req, res) => {
+  res.json({
+    service: "verify402",
+    description:
+      "Sandbox-Verify für AI-Agenten: Code + Tests einsenden, isolierte Ausführung, strukturiertes Urteil. Bezahlung per x402.",
+    endpoint: { method: "POST", path: "/verify", price: PRICE, network: NETWORK },
+    request: { language: "python | node", code: "string", tests: "string" },
+    response: { verdict: "pass | fail | error", reason: "string", stdout: "string", stderr: "string", durationMs: "number" },
+  });
+});
+
+app.get("/health", (_req, res) => res.json({ ok: true }));
+
+// ── x402-Bezahlschranke ──────────────────────────────────────────────────────
+const facilitatorClient = new HTTPFacilitatorClient({
+  url: FACILITATOR_URL,
+  createAuthHeaders: cdpAuth(),
+});
+const resourceServer = new x402ResourceServer(facilitatorClient).register(
+  NETWORK,
+  new ExactEvmScheme(),
+);
+
+app.use(
+  paymentMiddleware(
+    {
+      "POST /verify": {
+        accepts: { scheme: "exact", price: PRICE, network: NETWORK, payTo: PAY_TO },
+        description: "Eine Sandbox-Verifikation: Code + Tests ausführen, Urteil erhalten.",
+      },
+    },
+    resourceServer,
+  ),
+);
+
+// ── Der bezahlte Service ─────────────────────────────────────────────────────
+app.post("/verify", async (req, res) => {
+  const t0 = Date.now();
+  const result = await runJob(req.body || {});
+  console.log(
+    `[verify] ${new Date().toISOString()} lang=${req.body?.language} verdict=${result.verdict} total=${Date.now() - t0}ms`,
+  );
+  res.json(result);
+});
+
+app.listen(PORT, () => {
+  console.log(`verify402 läuft auf :${PORT} | Preis ${PRICE} | Netz ${NETWORK}`);
+  console.log(`Facilitator: ${FACILITATOR_URL} | payTo: ${PAY_TO}`);
+});
