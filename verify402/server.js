@@ -26,12 +26,6 @@ const {
 const { runJob } = require("./sandbox-runner");
 
 const PAY_TO = process.env.PAY_TO || "0x0000000000000000000000000000000000000000";
-// Mehrere Netze parallel möglich: NETWORKS="eip155:8453,eip155:84532" (Base + Base Sepolia)
-const NETWORKS = (process.env.NETWORKS || process.env.NETWORK || "eip155:84532")
-  .split(",")
-  .map((n) => n.trim())
-  .filter(Boolean);
-const NETWORK = NETWORKS[0];
 const PORT = Number(process.env.PORT || 4021);
 const PRICE = process.env.PRICE_USD || "$0.03";
 
@@ -42,19 +36,35 @@ const CDP_FACILITATOR = "https://api.cdp.coinbase.com/platform/v2/x402";
 const FACILITATOR_URL =
   process.env.FACILITATOR_URL || (CDP_KEY_ID ? CDP_FACILITATOR : "https://x402.org/facilitator");
 
-/** Auth-Header für den CDP-Facilitator (JWT pro Request). */
+// Netze: automatisch passend zum Facilitator — CDP kann Mainnet + Testnetz,
+// x402.org nur Testnetz. Überschreibbar via NETWORKS="eip155:8453,eip155:84532".
+const NETWORKS = (
+  process.env.NETWORKS ||
+  process.env.NETWORK ||
+  (CDP_KEY_ID ? "eip155:8453,eip155:84532" : "eip155:84532")
+)
+  .split(",")
+  .map((n) => n.trim())
+  .filter(Boolean);
+const NETWORK = NETWORKS[0];
+
+/** Auth-Header für den CDP-Facilitator — Map pro Endpoint (Core-Contract). */
 function cdpAuth() {
   if (!CDP_KEY_ID || !CDP_KEY_SECRET) return undefined;
   const { getAuthHeaders } = require("@coinbase/cdp-sdk/auth");
   const { host, pathname } = new URL(FACILITATOR_URL);
-  return async (endpoint) => ({
-    headers: await getAuthHeaders({
+  const mk = (method, endpoint) =>
+    getAuthHeaders({
       apiKeyId: CDP_KEY_ID,
       apiKeySecret: CDP_KEY_SECRET,
-      requestMethod: endpoint === "supported" ? "GET" : "POST",
+      requestMethod: method,
       requestHost: host,
       requestPath: `${pathname}/${endpoint}`,
-    }),
+    });
+  return async () => ({
+    verify: await mk("POST", "verify"),
+    settle: await mk("POST", "settle"),
+    supported: await mk("GET", "supported"),
   });
 }
 
