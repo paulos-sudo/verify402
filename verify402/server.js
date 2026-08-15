@@ -85,6 +85,121 @@ app.get("/", (_req, res) => {
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
+// ── OpenAPI-Discovery (x402scan & Agenten) ───────────────────────────────────
+const PRICE_DECIMAL = (Number(PRICE.replace("$", "")) || 0.03).toFixed(6);
+const OPENAPI = {
+  "openapi": "3.1.0",
+  "info": {
+    "title": "verify402 — Sandbox Code Verification",
+    "version": "1.0.0",
+    "description": "Sandbox verification for AI agents: submit code + tests, get an executed pass/fail verdict with evidence. Pay per call via x402 (USDC on Base).",
+    "x-guidance": "Use POST /verify to execute code with tests in an isolated sandbox before declaring work done. Send JSON with 'language' ('python' or 'node'), 'code' (the module under test, saved as code.py / code.js) and 'tests' (assertions importing the module; must exit non-zero on failure). Python tests import from 'code'; Node tests require('./code.js'). Response contains a verdict ('pass' | 'fail' | 'error') with stdout/stderr evidence. Payment: x402, USDC on Base (eip155:8453) or Base Sepolia (eip155:84532).",
+    "contact": {
+      "email": "paulos@voiceagenten.com"
+    }
+  },
+  "paths": {
+    "/verify": {
+      "post": {
+        "operationId": "verifyCode",
+        "summary": "Run code + tests in an isolated sandbox and return a pass/fail verdict",
+        "tags": [
+          "Verification"
+        ],
+        "x-payment-info": {
+          "price": {
+            "mode": "fixed",
+            "currency": "USD",
+            "amount": PRICE_DECIMAL
+          },
+          "protocols": [
+            {
+              "x402": {}
+            }
+          ]
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "python",
+                      "node"
+                    ],
+                    "description": "Runtime for code + tests"
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "The module under test (saved as code.py / code.js)"
+                  },
+                  "tests": {
+                    "type": "string",
+                    "description": "Assertions importing the module; must exit non-zero on failure"
+                  }
+                },
+                "required": [
+                  "language",
+                  "code",
+                  "tests"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verification result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "pass",
+                        "fail",
+                        "error"
+                      ]
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "stdout": {
+                      "type": "string"
+                    },
+                    "stderr": {
+                      "type": "string"
+                    },
+                    "exitCode": {
+                      "type": "number"
+                    },
+                    "durationMs": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "verdict"
+                  ]
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "Payment Required"
+          }
+        }
+      }
+    }
+  }
+};
+app.get("/openapi.json", (_req, res) => res.json(OPENAPI));
+
 // ── x402-Bezahlschranke ──────────────────────────────────────────────────────
 const facilitatorClient = new HTTPFacilitatorClient({
   url: FACILITATOR_URL,
